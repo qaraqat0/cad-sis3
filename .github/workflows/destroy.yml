@@ -1,5 +1,5 @@
 # Manual teardown: Actions -> destroy -> Run workflow -> type the project name.
-# Deletes app -> ecr -> messaging -> network (app imports from the others, so it goes first).
+# Deletes observability -> app -> ecr -> messaging -> network (each imports from the ones after it).
 name: destroy
 
 on:
@@ -38,7 +38,7 @@ jobs:
         run: |
           ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
           CFN_ROLE="arn:aws:iam::${ACCOUNT}:role/cfn-exec-${PROJECT}"
-          for s in app ecr messaging network; do
+          for s in observability app ecr messaging network; do
             echo ">>> Deleting $PROJECT-$s"
             aws cloudformation delete-stack --stack-name "$PROJECT-$s" --role-arn "$CFN_ROLE"
             aws cloudformation wait stack-delete-complete --stack-name "$PROJECT-$s"

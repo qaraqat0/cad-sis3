@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: SIS 3 - messaging stack (SNS domain event -> SQS with DLQ -> idempotent Lambda consumer -> DynamoDB)
+Description: SIS 3 / Practice 8 - messaging stack (SNS domain event -> SQS with DLQ -> idempotent, traced Lambda consumer with EMF metrics -> DynamoDB)
 
 Parameters:
   ProjectName:
@@ -119,6 +119,11 @@ Resources:
                   - logs:CreateLogStream
                   - logs:PutLogEvents
                 Resource: !GetAtt ConsumerLogGroup.Arn
+              - Effect: Allow # active tracing: without this traces silently do not appear
+                Action:
+                  - xray:PutTraceSegments
+                  - xray:PutTelemetryRecords
+                Resource: "*"
 
   ConsumerFunction:
     Type: AWS::Lambda::Function
@@ -130,21 +135,50 @@ Resources:
       Timeout: 10
       MemorySize: 128
       Role: !GetAtt ConsumerRole.Arn
+      TracingConfig:
+        Mode: Active # Lambda segment in X-Ray; linked to the SQS message trace
       LoggingConfig:
         LogGroup: !Ref ConsumerLogGroup
       Environment:
         Variables:
           TABLE_NAME: !Ref ProcessedEventsTable
+          SERVICE_NAME: !Sub "${ProjectName}-consumer"
+          METRIC_NAMESPACE: CAD/Orders
       Code:
         ZipFile: |
-          import json, os, boto3
+          import json, os, time, boto3
 
           ddb = boto3.client("dynamodb")
           TABLE = os.environ["TABLE_NAME"]
+          SERVICE = os.environ["SERVICE_NAME"]
+          NAMESPACE = os.environ["METRIC_NAMESPACE"]
+
+          def emf(result, latency_ms, **fields):
+              # One structured log line per message that is also an EMF record:
+              # CloudWatch turns Processed / Duplicates / ProcessingErrors / ProcessingLatency into metrics.
+              print(json.dumps({
+                  "_aws": {"Timestamp": int(time.time() * 1000), "CloudWatchMetrics": [{
+                      "Namespace": NAMESPACE, "Dimensions": [["Service"]],
+                      "Metrics": [{"Name": "Processed", "Unit": "Count"},
+                                  {"Name": "Duplicates", "Unit": "Count"},
+                                  {"Name": "ProcessingErrors", "Unit": "Count"},
+                                  {"Name": "ProcessingLatency", "Unit": "Milliseconds"}]}]},
+                  "Service": SERVICE, "service": SERVICE,
+                  "level": "ERROR" if result == "error" else "INFO",
+                  "msg": "message handled", "result": result,
+                  "Processed": int(result == "processed"), "Duplicates": int(result == "duplicate_skipped"),
+                  "ProcessingErrors": int(result == "error"), "ProcessingLatency": round(latency_ms, 2),
+                  **fields}))
 
           def handler(event, context):
               failures = []
               for record in event["Records"]:
+                  t0 = time.perf_counter()
+                  attrs = record.get("messageAttributes", {})
+                  cid = attrs.get("correlationId", {}).get("stringValue")  # set by the producer
+                  base = {"correlationId": cid, "messageId": record["messageId"],
+                          "receiveCount": int(record["attributes"].get("ApproximateReceiveCount", 1)),
+                          "requestId": context.aws_request_id}
                   try:
                       msg = json.loads(record["body"])
                       event_id = msg["eventId"]          # deduplication key
@@ -156,16 +190,18 @@ Resources:
                                   "eventId": {"S": event_id},
                                   "type": {"S": msg.get("type", "unknown")},
                                   "orderId": {"S": str(msg.get("orderId", ""))},
+                                  "correlationId": {"S": cid or "none"},
                                   "payload": {"S": json.dumps(msg)},
                               },
                               ConditionExpression="attribute_not_exists(eventId)",
                           )
-                          print(json.dumps({"result": "processed", "eventId": event_id}))
+                          emf("processed", (time.perf_counter() - t0) * 1000, eventId=event_id, **base)
                       except ddb.exceptions.ConditionalCheckFailedException:
-                          print(json.dumps({"result": "duplicate_skipped", "eventId": event_id}))
+                          emf("duplicate_skipped", (time.perf_counter() - t0) * 1000, eventId=event_id, **base)
                   except Exception as e:
                       # Bad message: report only this one as failed -> retried -> DLQ after maxReceiveCount
-                      print(json.dumps({"result": "error", "messageId": record["messageId"], "error": str(e)}))
+                      emf("error", (time.perf_counter() - t0) * 1000,
+                          errorType=type(e).__name__, error=str(e)[:300], **base)
                       failures.append({"itemIdentifier": record["messageId"]})
               return {"batchItemFailures": failures}
 
@@ -185,7 +221,23 @@ Outputs:
       Name: !Sub "${ProjectName}-TopicArn"
   QueueUrl:
     Value: !Ref OrdersQueue
+  QueueName:
+    Value: !GetAtt OrdersQueue.QueueName
+    Export:
+      Name: !Sub "${ProjectName}-QueueName"
   DlqUrl:
     Value: !Ref OrdersDLQ
+  DlqName:
+    Value: !GetAtt OrdersDLQ.QueueName
+    Export:
+      Name: !Sub "${ProjectName}-DlqName"
+  ConsumerFunctionName:
+    Value: !Ref ConsumerFunction
+    Export:
+      Name: !Sub "${ProjectName}-ConsumerFunctionName"
+  ConsumerLogGroupName:
+    Value: !Ref ConsumerLogGroup
+    Export:
+      Name: !Sub "${ProjectName}-ConsumerLogGroup"
   TableName:
     Value: !Ref ProcessedEventsTable

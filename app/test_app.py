@@ -28,16 +28,18 @@ class OrderApiTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.server.shutdown()
 
-    def call(self, path, method="GET"):
-        req = urllib.request.Request(self.base + path, method=method)
+    def call(self, path, method="GET", headers=None, with_headers=False):
+        req = urllib.request.Request(self.base + path, method=method, headers=headers or {})
         try:
             with urllib.request.urlopen(req) as r:
-                return r.status, r.read().decode()
+                out = r.status, r.read().decode(), dict(r.headers)
         except urllib.error.HTTPError as e:
-            return e.code, e.read().decode()
+            out = e.code, e.read().decode(), dict(e.headers)
+        return out if with_headers else out[:2]
 
     def setUp(self):
         app.sns.publish.reset_mock()
+        app.sns.publish.side_effect = None
 
     def test_health_returns_200(self):
         status, body = self.call("/health")
@@ -66,6 +68,37 @@ class OrderApiTest(unittest.TestCase):
         self.assertEqual(self.call("/nope")[0], 404)
         self.assertEqual(self.call("/nope", method="POST")[0], 404)
         app.sns.publish.assert_not_called()
+
+    # ---------- Practice 8: correlation id, structured logs, EMF ----------
+    def test_correlation_id_is_echoed_and_sent_to_sns(self):
+        status, _, headers = self.call("/orders", method="POST",
+                                       headers={"X-Correlation-Id": "cid-123"}, with_headers=True)
+        self.assertEqual(status, 202)
+        self.assertEqual(headers["X-Correlation-Id"], "cid-123")
+        attrs = app.sns.publish.call_args.kwargs["MessageAttributes"]
+        self.assertEqual(attrs["correlationId"]["StringValue"], "cid-123")
+
+    def test_correlation_id_is_generated_when_missing(self):
+        _, _, headers = self.call("/", with_headers=True)
+        self.assertTrue(headers["X-Correlation-Id"])
+
+    def test_sns_failure_returns_500_and_logs_emf_error(self):
+        app.sns.publish.side_effect = RuntimeError("sns down")
+        with mock.patch("builtins.print") as out:
+            status, body = self.call("/orders", method="POST")
+        self.assertEqual(status, 500)
+        self.assertIn("correlationId", json.loads(body))
+        line = json.loads(out.call_args.args[0])
+        self.assertEqual(line["level"], "ERROR")
+        self.assertEqual(line["errorType"], "RuntimeError")
+        self.assertEqual(line["Errors5xx"], 1)
+        self.assertEqual(line["_aws"]["CloudWatchMetrics"][0]["Namespace"], "CAD/Orders")
+        self.assertLessEqual(len(line["_aws"]["CloudWatchMetrics"][0]["Dimensions"][0]), 2)
+
+    def test_health_is_not_logged(self):
+        with mock.patch("builtins.print") as out:
+            self.call("/health")
+        out.assert_not_called()
 
 
 if __name__ == "__main__":

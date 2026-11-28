@@ -46,5 +46,10 @@ fi
 
 deploy "$P-app" templates/app.yaml ImageTag="$TAG" Environment="$ENV_NAME"
 
+if [ -n "${ALERT_EMAIL:-}" ]; then   # ALERT_EMAIL=you@example.com ./deploy.sh
+  deploy "$P-observability" templates/observability.yaml AlertEmail="$ALERT_EMAIL"
+  echo "Dashboard: $(output "$P-observability" DashboardUrl)"
+fi
+
 echo
 echo "Done. App URL: $(output "$P-app" AppUrl)"

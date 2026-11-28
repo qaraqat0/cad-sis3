@@ -1,6 +1,7 @@
-# Practice 7: continuous deployment to one environment.
+# Practice 7 + 8: continuous deployment to one environment, with observability.
 # Every push to main: lint + unit tests -> build ARM64 image tagged with the commit SHA ->
-# push to ECR -> scan gate -> deploy the SIS 3 CloudFormation stacks -> smoke test.
+# push to ECR -> scan gate -> deploy the SIS 3 CloudFormation stacks -> smoke test ->
+# observability stack (alarms -> SNS e-mail, dashboard, saved Logs Insights queries).
 # AWS access comes from OIDC (no keys stored in GitHub).
 name: deploy
 
@@ -19,6 +20,8 @@ concurrency:
 env:
   AWS_REGION: us-east-1
   PROJECT: sis3
+  ENVIRONMENT: prod
+  OWNER: imangali
 
 jobs:
   test:
@@ -27,7 +30,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -77,7 +80,7 @@ jobs:
               --stack-name "$PROJECT-$s" --template-file "templates/$s.yaml" \
               --role-arn "$CFN_ROLE" \
               --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset \
-              --tags Project="$PROJECT" \
+              --tags Project="$PROJECT" Environment="$ENVIRONMENT" Owner="$OWNER" \
               --parameter-overrides ProjectName="$PROJECT"
             echo "::endgroup::"
           done
@@ -126,8 +129,8 @@ jobs:
             --stack-name "$PROJECT-app" --template-file templates/app.yaml \
             --role-arn "$CFN_ROLE" \
             --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset \
-            --tags Project="$PROJECT" \
-            --parameter-overrides ProjectName="$PROJECT" ImageTag="$GITHUB_SHA" Environment=prod
+            --tags Project="$PROJECT" Environment="$ENVIRONMENT" Owner="$OWNER" \
+            --parameter-overrides ProjectName="$PROJECT" ImageTag="$GITHUB_SHA" Environment="$ENVIRONMENT"
 
       - name: Smoke test - the ALB serves this exact commit
         run: |
@@ -151,3 +154,21 @@ jobs:
           TD=$(aws ecs describe-services --cluster "$PROJECT-cluster" --services "$PROJECT-svc" \
             --query "services[0].taskDefinition" --output text 2>/dev/null || true)
           echo "Task definition: $TD" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Deploy observability stack (alarms, dashboard, saved queries)
+        env:
+          ALERT_EMAIL: ${{ vars.ALERT_EMAIL }}
+        run: |
+          if [ -z "$ALERT_EMAIL" ]; then
+            echo "::error::Set the repository variable ALERT_EMAIL (Settings -> Secrets and variables -> Actions -> Variables)"
+            exit 1
+          fi
+          aws cloudformation deploy \
+            --stack-name "$PROJECT-observability" --template-file templates/observability.yaml \
+            --role-arn "$CFN_ROLE" \
+            --no-fail-on-empty-changeset \
+            --tags Project="$PROJECT" Environment="$ENVIRONMENT" Owner="$OWNER" \
+            --parameter-overrides ProjectName="$PROJECT" AlertEmail="$ALERT_EMAIL"
+          URL=$(aws cloudformation describe-stacks --stack-name "$PROJECT-observability" \
+            --query "Stacks[0].Outputs[?OutputKey=='DashboardUrl'].OutputValue" --output text)
+          echo "Dashboard: $URL" | tee -a "$GITHUB_STEP_SUMMARY"
