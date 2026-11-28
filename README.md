@@ -127,3 +127,79 @@ token.actions.githubusercontent.com:sub = repo:qaraqat0@<ownerId>/cad-sis3@<repo
 ### Teardown
 
 Actions → **destroy** → Run workflow → type `sis3`. Then (optionally) delete the `gha-oidc-sis3` stack.
+
+## Observability (Practice 8, week 13)
+
+Stack **`sis3-observability`** (`templates/observability.yaml`) is deployed by the pipeline after the app stack. It needs the repository variable **`ALERT_EMAIL`**.
+
+| Signal | How | Where |
+|---|---|---|
+| Custom metrics | Embedded Metric Format (EMF) in the JSON log lines, no `PutMetricData` | Namespace **`CAD/Orders`**: app `Requests`, `Errors5xx`, `LatencyMs` (dims `Service`, `Route`); consumer `Processed`, `Duplicates`, `ProcessingErrors`, `ProcessingLatency` (dim `Service`) |
+| Structured logs | one JSON object per line: `level`, `msg`, `service`, `route`, `status`, `latencyMs`, `correlationId`, `traceId`, `errorType` | `/ecs/sis3-app`, `/aws/lambda/sis3-consumer` (retention 7 days) |
+| Correlation ID | `X-Correlation-Id` header or a new UUID at the API; returned to the client; sent as SNS **message attribute** `correlationId` (raw delivery keeps it as an SQS message attribute); logged by the consumer and stored in DynamoDB | `app/app.py`, `messaging.yaml` |
+| Tracing | ECS: X-Ray SDK (boto3 patched) + X-Ray daemon sidecar; Lambda: `TracingConfig: Active`. Path: client → sis3-app → SNS → SQS → sis3-consumer | X-Ray → Trace map |
+| Alarms → SNS e-mail | `sis3-dlq-not-empty` (DLQ ≥ 1), `sis3-consumer-errors` (ProcessingErrors ≥ 1/min), `sis3-alb-5xx` (target + ELB 5xx ≥ 5/min) | topic `sis3-alerts` |
+| Dashboard | `sis3-ops`: alarm status on top, then traffic / errors / latency / saturation rows, latest-errors log table, 3 h default range | exported JSON: [`dashboards/sis3-ops.json`](dashboards/sis3-ops.json) |
+
+### Saved Logs Insights queries
+
+`sis3/errors-by-type` (app + consumer):
+
+```
+fields @timestamp, service, errorType
+| filter level = "ERROR"
+| stats count(*) as errors by service, errorType
+| sort errors desc
+```
+
+`sis3/p95-latency-per-route` (app):
+
+```
+filter msg = "request"
+| stats count(*) as requests, pct(latencyMs, 95) as p95_ms, avg(latencyMs) as avg_ms, sum(Errors5xx) as errors_5xx by route
+| sort p95_ms desc
+```
+
+`sis3/follow-one-correlation-id` (app + consumer):
+
+```
+fields @timestamp, @log, service, msg, route, status, result, eventId, traceId
+| filter correlationId = "PASTE-CORRELATION-ID"
+| sort @timestamp asc
+```
+
+### Demo / test commands
+
+```bash
+URL=$(aws cloudformation describe-stacks --stack-name sis3-app \
+  --query "Stacks[0].Outputs[?OutputKey=='AppUrl'].OutputValue" --output text)
+
+# traffic
+for i in $(seq 1 30); do curl -s -X POST "$URL/orders" >/dev/null; curl -s "$URL/" >/dev/null; done
+curl -si -X POST "$URL/orders" -H "X-Correlation-Id: demo-123"     # correlation id is echoed back
+
+# failure: a broken event -> consumer-errors alarm in ~1-2 min, DLQ alarm after ~10 min
+TOPIC=$(aws cloudformation describe-stacks --stack-name sis3-messaging \
+  --query "Stacks[0].Outputs[?OutputKey=='TopicArn'].OutputValue" --output text)
+aws sns publish --topic-arn "$TOPIC" --message '{"type":"Broken"}' \
+  --message-attributes '{"correlationId":{"DataType":"String","StringValue":"broken-1"}}'
+```
+
+Temporary 100 % sampling for `/orders` during the demo (delete afterwards):
+
+```bash
+aws xray create-sampling-rule --sampling-rule '{"RuleName":"sis3-orders-all","Priority":100,"ReservoirSize":1,"FixedRate":1.0,
+  "URLPath":"/orders*","Host":"*","HTTPMethod":"*","ServiceName":"sis3-app","ServiceType":"*","ResourceARN":"*","Version":1}'
+aws xray delete-sampling-rule --rule-name sis3-orders-all
+```
+
+Export the dashboard JSON into the repository:
+
+```bash
+aws cloudwatch get-dashboard --dashboard-name sis3-ops --query DashboardBody --output text \
+  | python3 -m json.tool > dashboards/sis3-ops.json
+```
+
+### Why the X-Ray SDK and not OpenTelemetry
+
+The X-Ray SDKs and daemon are in maintenance mode since 25 Feb 2026 (end of support 25 Feb 2027). The course accepts either path for SIS 4; the SDK + daemon sidecar was the smallest change to this plain `http.server` app. The follow-up is ADOT / OpenTelemetry with the collector replacing the daemon; span and annotation concepts map one to one.

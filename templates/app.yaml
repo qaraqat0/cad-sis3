@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: SIS 3 - app stack (ECS Fargate service behind an ALB, two separate roles, CloudWatch logs with retention)
+Description: SIS 3 / Practice 8 - app stack (ECS Fargate service behind an ALB, two separate roles, X-Ray daemon sidecar, CloudWatch logs with retention)
 
 Parameters:
   ProjectName:
@@ -109,6 +109,18 @@ Resources:
                 Action: sns:Publish
                 Resource: !ImportValue
                   Fn::Sub: "${ProjectName}-TopicArn"
+        - PolicyName: xray-daemon-write # used by the X-Ray daemon sidecar
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: # X-Ray has no resource-level permissions for these actions
+                  - xray:PutTraceSegments
+                  - xray:PutTelemetryRecords
+                  - xray:GetSamplingRules
+                  - xray:GetSamplingTargets
+                  - xray:GetSamplingStatisticSummaries
+                Resource: "*"
 
   # ---------- ECS ----------
   Cluster:
@@ -152,12 +164,39 @@ Resources:
               Value: !Ref ImageTag
             - Name: AWS_REGION
               Value: !Ref AWS::Region
+            - Name: SERVICE_NAME
+              Value: !Sub "${ProjectName}-app"
+            - Name: METRIC_NAMESPACE
+              Value: CAD/Orders
+            - Name: TRACING_ENABLED
+              Value: "true"
+            - Name: AWS_XRAY_DAEMON_ADDRESS # awsvpc: containers of a task share localhost
+              Value: 127.0.0.1:2000
           LogConfiguration:
             LogDriver: awslogs
             Options:
               awslogs-group: !Ref AppLogGroup
               awslogs-region: !Ref AWS::Region
               awslogs-stream-prefix: app
+        # X-Ray daemon sidecar: receives segments on UDP 2000 and batches them to X-Ray.
+        # (X-Ray SDK/daemon are in maintenance mode since 25 Feb 2026 - see README, OpenTelemetry is the follow-up.)
+        - Name: xray-daemon
+          Image: public.ecr.aws/xray/aws-xray-daemon:3.7.2
+          Essential: false # the app keeps serving if tracing breaks
+          Cpu: 32
+          MemoryReservation: 64
+          Environment:
+            - Name: AWS_REGION
+              Value: !Ref AWS::Region
+          PortMappings:
+            - ContainerPort: 2000
+              Protocol: udp
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref AppLogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: xray
 
   Service:
     Type: AWS::ECS::Service
@@ -196,7 +235,21 @@ Outputs:
     Value: !Sub "http://${LoadBalancer.DNSName}"
   ClusterName:
     Value: !Ref Cluster
+    Export:
+      Name: !Sub "${ProjectName}-ClusterName"
   ServiceName:
     Value: !GetAtt Service.Name
+    Export:
+      Name: !Sub "${ProjectName}-ServiceName"
   LogGroup:
     Value: !Ref AppLogGroup
+    Export:
+      Name: !Sub "${ProjectName}-AppLogGroup"
+  LoadBalancerFullName: # CloudWatch dimension "LoadBalancer"
+    Value: !GetAtt LoadBalancer.LoadBalancerFullName
+    Export:
+      Name: !Sub "${ProjectName}-AlbFullName"
+  TargetGroupFullName: # CloudWatch dimension "TargetGroup"
+    Value: !GetAtt TargetGroup.TargetGroupFullName
+    Export:
+      Name: !Sub "${ProjectName}-TgFullName"

@@ -151,6 +151,7 @@ Resources:
                   - sqs:*
                   - lambda:*
                   - dynamodb:*
+                  - cloudwatch:* # Practice 8: alarms and the dashboard
                 Resource: "*"
               - Sid: ProjectRolesOnly
                 Effect: Allow
