@@ -1,0 +1,367 @@
+{
+    "start": "-PT3H",
+    "periodOverride": "inherit",
+    "widgets": [
+        {
+            "type": "text",
+            "x": 0,
+            "y": 0,
+            "width": 24,
+            "height": 1,
+            "properties": {
+                "markdown": "## sis3 order pipeline - ALB -> ECS app -> SNS -> SQS -> Lambda -> DynamoDB (us-east-1)"
+            }
+        },
+        {
+            "type": "alarm",
+            "x": 0,
+            "y": 1,
+            "width": 24,
+            "height": 2,
+            "properties": {
+                "title": "Alarm status",
+                "alarms": [
+                    "arn:aws:cloudwatch:us-east-1:920284697007:alarm:sis3-dlq-not-empty",
+                    "arn:aws:cloudwatch:us-east-1:920284697007:alarm:sis3-consumer-errors",
+                    "arn:aws:cloudwatch:us-east-1:920284697007:alarm:sis3-alb-5xx"
+                ]
+            }
+        },
+        {
+            "type": "metric",
+            "x": 0,
+            "y": 3,
+            "width": 12,
+            "height": 6,
+            "properties": {
+                "title": "Traffic - requests per minute (ALB) and orders accepted (app EMF)",
+                "view": "timeSeries",
+                "region": "us-east-1",
+                "stat": "Sum",
+                "period": 60,
+                "metrics": [
+                    [
+                        "AWS/ApplicationELB",
+                        "RequestCount",
+                        "LoadBalancer",
+                        "app/sis3-a-LoadB-4vkvExMtCEUR/b068b08081f9ccfb",
+                        {
+                            "label": "ALB requests"
+                        }
+                    ],
+                    [
+                        "CAD/Orders",
+                        "Requests",
+                        "Service",
+                        "sis3-app",
+                        "Route",
+                        "POST /orders",
+                        {
+                            "label": "POST /orders"
+                        }
+                    ]
+                ]
+            }
+        },
+        {
+            "type": "metric",
+            "x": 12,
+            "y": 3,
+            "width": 12,
+            "height": 6,
+            "properties": {
+                "title": "Traffic - events handled by the consumer (EMF)",
+                "view": "timeSeries",
+                "region": "us-east-1",
+                "stat": "Sum",
+                "period": 60,
+                "metrics": [
+                    [
+                        "CAD/Orders",
+                        "Processed",
+                        "Service",
+                        "sis3-consumer"
+                    ],
+                    [
+                        ".",
+                        "Duplicates",
+                        ".",
+                        "."
+                    ]
+                ]
+            }
+        },
+        {
+            "type": "metric",
+            "x": 0,
+            "y": 9,
+            "width": 12,
+            "height": 6,
+            "properties": {
+                "title": "Errors - 5xx per minute",
+                "view": "timeSeries",
+                "region": "us-east-1",
+                "stat": "Sum",
+                "period": 60,
+                "metrics": [
+                    [
+                        "AWS/ApplicationELB",
+                        "HTTPCode_Target_5XX_Count",
+                        "LoadBalancer",
+                        "app/sis3-a-LoadB-4vkvExMtCEUR/b068b08081f9ccfb",
+                        {
+                            "label": "target 5xx"
+                        }
+                    ],
+                    [
+                        ".",
+                        "HTTPCode_ELB_5XX_Count",
+                        ".",
+                        ".",
+                        {
+                            "label": "ELB 5xx"
+                        }
+                    ],
+                    [
+                        "CAD/Orders",
+                        "Errors5xx",
+                        "Service",
+                        "sis3-app",
+                        "Route",
+                        "POST /orders",
+                        {
+                            "label": "app 5xx (EMF)"
+                        }
+                    ]
+                ]
+            }
+        },
+        {
+            "type": "metric",
+            "x": 12,
+            "y": 9,
+            "width": 12,
+            "height": 6,
+            "properties": {
+                "title": "Errors - consumer failures and DLQ depth",
+                "view": "timeSeries",
+                "region": "us-east-1",
+                "period": 60,
+                "metrics": [
+                    [
+                        "CAD/Orders",
+                        "ProcessingErrors",
+                        "Service",
+                        "sis3-consumer",
+                        {
+                            "stat": "Sum"
+                        }
+                    ],
+                    [
+                        "AWS/SQS",
+                        "ApproximateNumberOfMessagesVisible",
+                        "QueueName",
+                        "sis3-orders-dlq",
+                        {
+                            "stat": "Maximum",
+                            "label": "DLQ messages"
+                        }
+                    ],
+                    [
+                        "AWS/Lambda",
+                        "Errors",
+                        "FunctionName",
+                        "sis3-consumer",
+                        {
+                            "stat": "Sum",
+                            "label": "Lambda errors"
+                        }
+                    ]
+                ]
+            }
+        },
+        {
+            "type": "metric",
+            "x": 0,
+            "y": 15,
+            "width": 12,
+            "height": 6,
+            "properties": {
+                "title": "Latency - ALB target response time (s)",
+                "view": "timeSeries",
+                "region": "us-east-1",
+                "period": 60,
+                "metrics": [
+                    [
+                        "AWS/ApplicationELB",
+                        "TargetResponseTime",
+                        "LoadBalancer",
+                        "app/sis3-a-LoadB-4vkvExMtCEUR/b068b08081f9ccfb",
+                        {
+                            "stat": "p50",
+                            "label": "p50"
+                        }
+                    ],
+                    [
+                        "...",
+                        {
+                            "stat": "p95",
+                            "label": "p95"
+                        }
+                    ],
+                    [
+                        "...",
+                        {
+                            "stat": "p99",
+                            "label": "p99"
+                        }
+                    ]
+                ]
+            }
+        },
+        {
+            "type": "metric",
+            "x": 12,
+            "y": 15,
+            "width": 12,
+            "height": 6,
+            "properties": {
+                "title": "Latency - per route (app EMF) and consumer (ms, p95)",
+                "view": "timeSeries",
+                "region": "us-east-1",
+                "stat": "p95",
+                "period": 60,
+                "metrics": [
+                    [
+                        "CAD/Orders",
+                        "LatencyMs",
+                        "Service",
+                        "sis3-app",
+                        "Route",
+                        "POST /orders"
+                    ],
+                    [
+                        "CAD/Orders",
+                        "LatencyMs",
+                        "Service",
+                        "sis3-app",
+                        "Route",
+                        "GET /"
+                    ],
+                    [
+                        "CAD/Orders",
+                        "ProcessingLatency",
+                        "Service",
+                        "sis3-consumer"
+                    ],
+                    [
+                        "AWS/Lambda",
+                        "Duration",
+                        "FunctionName",
+                        "sis3-consumer",
+                        {
+                            "label": "Lambda duration p95"
+                        }
+                    ]
+                ]
+            }
+        },
+        {
+            "type": "metric",
+            "x": 0,
+            "y": 21,
+            "width": 12,
+            "height": 6,
+            "properties": {
+                "title": "Saturation - ECS service CPU and memory (%)",
+                "view": "timeSeries",
+                "region": "us-east-1",
+                "stat": "Average",
+                "period": 60,
+                "yAxis": {
+                    "left": {
+                        "min": 0,
+                        "max": 100
+                    }
+                },
+                "metrics": [
+                    [
+                        "AWS/ECS",
+                        "CPUUtilization",
+                        "ClusterName",
+                        "sis3-cluster",
+                        "ServiceName",
+                        "sis3-svc"
+                    ],
+                    [
+                        ".",
+                        "MemoryUtilization",
+                        ".",
+                        ".",
+                        ".",
+                        "."
+                    ]
+                ]
+            }
+        },
+        {
+            "type": "metric",
+            "x": 12,
+            "y": 21,
+            "width": 12,
+            "height": 6,
+            "properties": {
+                "title": "Saturation - queue backlog and Lambda concurrency",
+                "view": "timeSeries",
+                "region": "us-east-1",
+                "period": 60,
+                "metrics": [
+                    [
+                        "AWS/SQS",
+                        "ApproximateNumberOfMessagesVisible",
+                        "QueueName",
+                        "sis3-orders-queue",
+                        {
+                            "stat": "Maximum",
+                            "label": "queue backlog"
+                        }
+                    ],
+                    [
+                        ".",
+                        "ApproximateAgeOfOldestMessage",
+                        ".",
+                        ".",
+                        {
+                            "stat": "Maximum",
+                            "label": "oldest message (s)",
+                            "yAxis": "right"
+                        }
+                    ],
+                    [
+                        "AWS/Lambda",
+                        "ConcurrentExecutions",
+                        "FunctionName",
+                        "sis3-consumer",
+                        {
+                            "stat": "Maximum",
+                            "label": "Lambda concurrency"
+                        }
+                    ]
+                ]
+            }
+        },
+        {
+            "type": "log",
+            "x": 0,
+            "y": 27,
+            "width": 24,
+            "height": 6,
+            "properties": {
+                "title": "Latest errors (app + consumer)",
+                "region": "us-east-1",
+                "view": "table",
+                "query": "SOURCE '/ecs/sis3-app' | SOURCE '/aws/lambda/sis3-consumer' | fields @timestamp, service, route, status, result, errorType, correlationId | filter level = 'ERROR' | sort @timestamp desc | limit 20"
+            }
+        }
+    ]
+}

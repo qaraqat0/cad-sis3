@@ -203,3 +203,18 @@ aws cloudwatch get-dashboard --dashboard-name sis3-ops --query DashboardBody --o
 ### Why the X-Ray SDK and not OpenTelemetry
 
 The X-Ray SDKs and daemon are in maintenance mode since 25 Feb 2026 (end of support 25 Feb 2027). The course accepts either path for SIS 4; the SDK + daemon sidecar was the smallest change to this plain `http.server` app. The follow-up is ADOT / OpenTelemetry with the collector replacing the daemon; span and annotation concepts map one to one.
+
+## SIS 4 (week 14): operations and cost
+
+* Pipeline (Practice 7) deploys everything, including the observability stack, on every push to `main`.
+* Observability (Practice 8, section above): EMF metrics, structured JSON logs with correlation id, X-Ray traces, 3 alarms → SNS e-mail, dashboard `sis3-ops`.
+* Cost estimate (per-request method + fixed monthly cost): [`docs/cost-estimate.md`](docs/cost-estimate.md).
+* Cost per environment: all stacks carry `Project`, `Environment`, `Owner` tags; activate them under Billing → Cost allocation tags.
+
+Outage test for the `sis3-alb-5xx` alarm (no healthy targets → ELB 503):
+
+```bash
+aws ecs update-service --cluster sis3-cluster --service sis3-svc --desired-count 0 >/dev/null
+for i in $(seq 1 150); do curl -s -o /dev/null -w "%{http_code}\n" "$URL/"; sleep 1; done | sort | uniq -c
+aws ecs update-service --cluster sis3-cluster --service sis3-svc --desired-count 2 >/dev/null
+```
